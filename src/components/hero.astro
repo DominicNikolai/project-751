@@ -1,0 +1,344 @@
+<style is:global>
+  body {
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: #000000;
+  }
+
+  canvas {
+    display: block;
+  }
+</style>
+
+<script>
+  import {
+    BufferAttribute,
+    BufferGeometry,
+    CanvasTexture,
+    Color,
+    Group,
+    Line,
+    LineBasicMaterial,
+    NormalBlending,
+    PerspectiveCamera,
+    Points,
+    PointsMaterial,
+    Scene,
+    Timer,
+    Vector3,
+    WebGLRenderer,
+  } from 'three';
+  import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+  import GUI from 'lil-gui';
+
+  const scene = new Scene();
+  scene.background = new Color('#000000');
+
+  const camera = new PerspectiveCamera(
+    75,
+    window.innerWidth / window.innerHeight,
+    0.1,
+    1000,
+  );
+  camera.position.z = 25;
+
+  const renderer = new WebGLRenderer({ antialias: true });
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  document.body.appendChild(renderer.domElement);
+
+  const controls = new OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.05;
+
+  const params = {
+    count: 150,
+    length: 25.0,
+    color: '#e2e8e0',
+    bgColor: '#000000',
+    waviness: 1.5,
+    waveFrequency: 0.3,
+    opacity: 0.4,
+    signalCount: 100,
+    signalSpeed: 0.7,
+    rotateWithCursor: false,
+  };
+
+  const linesGroup = new Group();
+  scene.add(linesGroup);
+
+  let linePaths: Vector3[][] = [];
+  let impulsesPoints: Points<BufferGeometry, PointsMaterial> | null = null;
+  let impulseData: {
+    lineIndex: number;
+    progress: number;
+    speed: number;
+    direction: number;
+  }[] = [];
+
+  function createCircleTexture(): CanvasTexture {
+    const canvas = document.createElement('canvas');
+    canvas.width = 16;
+    canvas.height = 16;
+    const ctx = canvas.getContext('2d')!;
+    ctx.beginPath();
+    ctx.arc(8, 8, 8, 0, Math.PI * 2);
+    ctx.fillStyle = 'white';
+    ctx.fill();
+    return new CanvasTexture(canvas);
+  }
+  const circleTexture = createCircleTexture();
+
+  let lineMaterial: LineBasicMaterial | undefined;
+
+  function generateLines(): void {
+    while (linesGroup.children.length > 0) {
+      const child = linesGroup.children[0] as Line;
+      linesGroup.remove(child);
+      child.geometry.dispose();
+    }
+
+    if (!lineMaterial) {
+      lineMaterial = new LineBasicMaterial({
+        color: params.color,
+        transparent: true,
+        opacity: params.opacity,
+        blending: NormalBlending,
+      });
+    } else {
+      lineMaterial.color.set(params.color);
+      lineMaterial.opacity = params.opacity;
+    }
+
+    const segments = 80;
+    linePaths = [];
+
+    for (let i = 0; i < params.count; i++) {
+      const theta = Math.random() * Math.PI * 2;
+      const phi = Math.acos(Math.random() * 2 - 1);
+
+      const dirX = Math.sin(phi) * Math.cos(theta);
+      const dirY = Math.sin(phi) * Math.sin(theta);
+      const dirZ = Math.cos(phi);
+
+      const baseDir = new Vector3(dirX, dirY, dirZ);
+
+      const u = new Vector3(baseDir.y, -baseDir.x, 0).normalize();
+      if (u.lengthSq() < 0.001) {
+        u.set(0, baseDir.z, -baseDir.y).normalize();
+      }
+      const v = new Vector3().crossVectors(baseDir, u);
+
+      const baseFreq = params.waveFrequency;
+      const freq1 = Math.random() * baseFreq + baseFreq * 0.25;
+      const freq2 = Math.random() * baseFreq + baseFreq * 0.25;
+      const phase1 = Math.random() * Math.PI * 2;
+      const phase2 = Math.random() * Math.PI * 2;
+
+      const points: Vector3[] = [];
+
+      for (let j = 0; j <= segments; j++) {
+        const t = j / segments;
+        const distance = t * params.length;
+
+        const currentPos = baseDir.clone().multiplyScalar(distance);
+
+        const amplitude = params.waviness * Math.pow(t, 1.8);
+
+        const offsetU = u
+          .clone()
+          .multiplyScalar(Math.sin(distance * freq1 + phase1) * amplitude);
+        const offsetV = v
+          .clone()
+          .multiplyScalar(Math.cos(distance * freq2 + phase2) * amplitude);
+
+        currentPos.add(offsetU).add(offsetV);
+        points.push(currentPos);
+      }
+
+      linePaths.push(points);
+
+      const geometry = new BufferGeometry().setFromPoints(points);
+      const line = new Line(geometry, lineMaterial);
+      linesGroup.add(line);
+    }
+
+    generateImpulses();
+  }
+
+  function generateImpulses(): void {
+    if (impulsesPoints) {
+      linesGroup.remove(impulsesPoints);
+      impulsesPoints.geometry.dispose();
+      impulsesPoints.material.dispose();
+      impulsesPoints = null;
+    }
+
+    impulseData = [];
+    const numImpulses = params.signalCount;
+
+    if (numImpulses === 0) return;
+
+    const positions = new Float32Array(numImpulses * 3);
+
+    for (let i = 0; i < numImpulses; i++) {
+      const lineIndex = Math.floor(Math.random() * params.count);
+      impulseData.push({
+        lineIndex: lineIndex,
+        progress: Math.random(),
+        speed: 0.05 + Math.random() * 0.15,
+        direction: Math.random() > 0.5 ? 1 : -1,
+      });
+
+      positions[i * 3] = 0;
+      positions[i * 3 + 1] = 0;
+      positions[i * 3 + 2] = 0;
+    }
+
+    const geometry = new BufferGeometry();
+    geometry.setAttribute('position', new BufferAttribute(positions, 3));
+
+    const material = new PointsMaterial({
+      color: params.color,
+      size: 3,
+      sizeAttenuation: false,
+      map: circleTexture,
+      transparent: true,
+      alphaTest: 0.5,
+    });
+
+    impulsesPoints = new Points(geometry, material);
+    linesGroup.add(impulsesPoints);
+  }
+
+  generateLines();
+
+  const gui = new GUI({ title: 'Scene Settings' });
+
+  gui
+    .addColor(params, 'bgColor')
+    .name('Background Color')
+    .onChange((v: string) => {
+      (scene.background as Color).set(v);
+    });
+  gui
+    .add(params, 'count', 50, 1000, 10)
+    .name('Number of Lines')
+    .onChange(generateLines);
+  gui
+    .add(params, 'length', 5, 100, 0.5)
+    .name('Line Length')
+    .onChange(generateLines);
+  gui
+    .add(params, 'signalCount', 0, 1000, 10)
+    .name('Signal Count')
+    .onChange(generateImpulses);
+  gui.add(params, 'signalSpeed', 0, 5, 0.1).name('Signal Speed');
+  gui
+    .add(params, 'rotateWithCursor')
+    .name('Rotate with Hover Cursor')
+    .onChange((v: boolean) => {
+      controls.enabled = !v;
+    });
+  gui
+    .addColor(params, 'color')
+    .name('Line Color')
+    .onChange((v: string) => {
+      if (lineMaterial) lineMaterial.color.set(v);
+      if (impulsesPoints) impulsesPoints.material.color.set(v);
+    });
+
+  const visualFolder = gui.addFolder('Advanced Visuals');
+  visualFolder
+    .add(params, 'waviness', 0, 5, 0.1)
+    .name('Waviness')
+    .onChange(generateLines);
+  visualFolder
+    .add(params, 'waveFrequency', 0.01, 2.0, 0.01)
+    .name('Wave Frequency')
+    .onChange(generateLines);
+  visualFolder
+    .add(params, 'opacity', 0.1, 1.0, 0.05)
+    .name('Opacity')
+    .onChange((v: number) => {
+      if (lineMaterial) lineMaterial.opacity = v;
+    });
+  visualFolder.close();
+
+  let mouseX = 0;
+  let mouseY = 0;
+
+  document.addEventListener('mousemove', (event: MouseEvent) => {
+    mouseX = (event.clientX / window.innerWidth) * 2 - 1;
+    mouseY = -(event.clientY / window.innerHeight) * 2 + 1;
+  });
+
+  window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+
+  const timer = new Timer();
+
+  function animate(): void {
+    requestAnimationFrame(animate);
+
+    timer.update();
+    const delta = timer.getDelta();
+
+    linesGroup.rotation.y += 0.05 * delta;
+    linesGroup.rotation.x += 0.025 * delta;
+
+    if (params.rotateWithCursor) {
+      const targetX = mouseX * 15;
+      const targetY = mouseY * 15;
+
+      camera.position.x += (targetX - camera.position.x) * 0.02;
+      camera.position.y += (targetY - camera.position.y) * 0.02;
+      camera.lookAt(scene.position);
+    } else {
+      controls.update();
+    }
+
+    if (impulsesPoints && linePaths.length > 0) {
+      const positions = impulsesPoints.geometry.attributes.position
+        .array as Float32Array;
+      const segments = linePaths[0].length - 1;
+
+      for (let i = 0; i < impulseData.length; i++) {
+        const data = impulseData[i];
+        data.progress +=
+          data.speed * params.signalSpeed * data.direction * delta;
+
+        if (data.progress >= 1.0) {
+          data.progress = 1.0;
+          data.direction = -1;
+        } else if (data.progress <= 0.0) {
+          data.progress = 0.0;
+          data.direction = 1;
+        }
+
+        const path = linePaths[data.lineIndex];
+        const exactIndex = data.progress * segments;
+        const index1 = Math.floor(exactIndex);
+        const index2 = Math.min(Math.ceil(exactIndex), segments);
+        const t = exactIndex - index1;
+
+        const p1 = path[index1];
+        const p2 = path[index2];
+
+        positions[i * 3] = p1.x + (p2.x - p1.x) * t;
+        positions[i * 3 + 1] = p1.y + (p2.y - p1.y) * t;
+        positions[i * 3 + 2] = p1.z + (p2.z - p1.z) * t;
+      }
+      impulsesPoints.geometry.attributes.position.needsUpdate = true;
+    }
+
+    controls.update();
+    renderer.render(scene, camera);
+  }
+
+  animate();
+</script>
